@@ -1,0 +1,52 @@
+name: Release gate (auto min version)
+
+on:
+  push:
+    branches: [main, master]
+    paths: [index.html]
+  workflow_dispatch:
+
+jobs:
+  set-min:
+    runs-on: ubuntu-latest
+    env:
+      DB_URL: https://cosmic-battle-royale-default-rtdb.asia-southeast1.firebasedatabase.app
+      SITE_URL: ${{ vars.SITE_URL }}
+      DB_SECRET: ${{ secrets.FIREBASE_DB_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wait for live site, then set min
+        run: |
+          set -e
+          V=$(grep -o 'var COSMIC_VERSION=[0-9]*' index.html | head -1 | grep -o '[0-9]*$')
+          [ -n "$V" ] || { echo "COSMIC_VERSION file me nahi mila"; exit 1; }
+
+          if [ -z "$SITE_URL" ]; then
+            OWNER="${GITHUB_REPOSITORY%%/*}"
+            REPO="${GITHUB_REPOSITORY##*/}"
+            SITE_URL="https://${OWNER}.github.io/${REPO}/"
+          fi
+
+          CUR=$(curl -s "$DB_URL/app_config/min.json?auth=$DB_SECRET")
+          case "$CUR" in ''|null|*[!0-9]*) CUR=0;; esac
+          echo "File version=$V | Firebase min=$CUR | Site=$SITE_URL"
+
+          if [ "$V" -le "$CUR" ]; then
+            echo "Version badha nahi. Kuch nahi karna."
+            exit 0
+          fi
+
+          for i in $(seq 1 45); do
+            if curl -s "${SITE_URL}?t=$(date +%s)" | grep -q "COSMIC_VERSION=$V;"; then
+              curl -sf -X PUT -d "$V" "$DB_URL/app_config/min.json?auth=$DB_SECRET"
+              echo ""
+              echo "Site live hai. min = $V set ho gaya."
+              exit 0
+            fi
+            echo "Site abhi live nahi hui, 20 sec baad dobara ($i/45)..."
+            sleep 20
+          done
+
+          echo "15 min me site live nahi hui. min nahi badla."
+          exit 1
